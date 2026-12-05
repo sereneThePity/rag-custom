@@ -10,4 +10,7 @@ wheels/
 .venv
 
 # Local RAG vector store
-rag-mcp-mvp/chroma_db/
+chroma_db/
+
+# Environment secrets
+.env

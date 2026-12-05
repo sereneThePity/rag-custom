@@ -2822,6 +2822,7 @@ dependencies = [
     { name = "langgraph" },
     { name = "pydantic" },
     { name = "pypdf" },
+    { name = "python-dotenv" },
 ]
 
 [package.metadata]
@@ -2836,6 +2837,7 @@ requires-dist = [
     { name = "langgraph", specifier = ">=1.2.25" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pypdf", specifier = ">=7.2.0" },
+    { name = "python-dotenv", specifier = ">=1.2.4" },
 ]
 
 [[package]]
