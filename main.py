@@ -3,10 +3,11 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+from langchain.messages import HumanMessage
 from langchain_chroma import Chroma
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
-from langgraph.prebuilt import create_react_agent
+from langchain.agents import create_agent
 from pydantic import SecretStr
 
 load_dotenv()
@@ -62,7 +63,14 @@ llm = ChatOpenAI(
     base_url=OPENROUTER_BASE_URL,
     temperature=0,
 )
-agent = create_react_agent(llm, tools=[search_knowledge_base])
+agent = create_agent(
+    llm,
+    tools=[search_knowledge_base],
+    system_prompt=(
+        "Use the search_knowledge_base tool for questions about indexed documents. "
+        "Base answers on retrieved content and cite the provided sources."
+    ),
+)
 
 
 def show_retrieval(query: str) -> None:
@@ -93,7 +101,9 @@ def main() -> None:
         show_retrieval(args.question)
         return
 
-    result = agent.invoke({"messages": [("user", args.question)]})
+    result = agent.invoke(
+        {"messages": [HumanMessage(content=args.question)]}
+    )
     print(result["messages"][-1].content)
 
 
