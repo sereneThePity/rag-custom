@@ -8,3 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Local RAG vector store
+rag-mcp-mvp/chroma_db/

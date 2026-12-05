@@ -8,12 +8,16 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "chromadb",
-    "langchain",
-    "langchain-chroma",
-    "langchain-openai",
-    "langgraph",
-    "pydantic",
+    "beautifulsoup4>=4.15.0",
+    "chromadb>=1.5.9",
+    "langchain>=1.5.2",
+    "langchain-chroma>=1.2.0",
+    "langchain-community>=0.4.2",
+    "langchain-openai>=1.8.7",
+    "langchain-text-splitters>=1.2.0",
+    "langgraph>=1.2.25",
+    "pydantic>=2.14.4",
+    "pypdf>=7.2.0",
 ]
 
 [project.scripts]
