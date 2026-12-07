@@ -19,6 +19,8 @@ dependencies = [
     "pydantic>=2.14.4",
     "pypdf>=7.2.0",
     "python-dotenv>=1.2.4",
+    "rank-bm25>=0.2.2",
+    "sentence-transformers>=5.2.0",
 ]
 
 [project.scripts]

@@ -8,7 +8,14 @@ from langchain_chroma import Chroma
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain.agents import create_agent
+from langgraph.errors import GraphRecursionError
 from pydantic import SecretStr
+
+from rag_custom.retrieval import (
+    format_location,
+    get_reranker,
+    hybrid_retrieve,
+)
 
 load_dotenv()
 
@@ -38,19 +45,18 @@ vectorstore = Chroma(
     embedding_function=embeddings,
     persist_directory=str(CHROMA_DIR),
 )
+reranker = get_reranker()
 
 
 @tool
 def search_knowledge_base(query: str) -> str:
-    """Search indexed documents and return chunks with source metadata for citations."""
-    results = vectorstore.similarity_search(query, k=4)
+    """Search indexed documents and return reranked chunks with source metadata for citations."""
+    results = hybrid_retrieve(query, vectorstore, CHROMA_DIR, reranker)
     formatted = []
 
-    for index, document in enumerate(results, start=1):
-        source = document.metadata.get("source", "unknown")
-        page = document.metadata.get("page")
-        location = f"{source} (page {page + 1})" if page is not None else source
-        formatted.append(f"[Source {index}: {location}]\n{document.page_content}")
+    for index, result in enumerate(results, start=1):
+        location = format_location(result.document)
+        formatted.append(f"[Source {index}: {location}]\n{result.document.page_content}")
 
     if not formatted:
         return "No relevant documents were found."
@@ -74,17 +80,24 @@ agent = create_agent(
 
 
 def show_retrieval(query: str) -> None:
-    results = vectorstore.similarity_search(query, k=4)
+    results = hybrid_retrieve(query, vectorstore, CHROMA_DIR, reranker)
     if not results:
         print("No retrieved chunks.")
         return
 
-    for index, document in enumerate(results, start=1):
-        source = document.metadata.get("source", "unknown")
-        page = document.metadata.get("page")
-        location = f"{source} (page {page + 1})" if page is not None else source
-        print(f"\n--- Retrieved chunk {index}: {location} ---")
-        print(document.page_content)
+    for index, result in enumerate(results, start=1):
+        location = format_location(result.document)
+        rerank = (
+            f", rerank={result.rerank_score:.4f}"
+            if result.rerank_score is not None
+            else ""
+        )
+        print(
+            f"\n--- Retrieved chunk {index}: {location} "
+            f"(fused={result.fused_score:.4f}, vector={result.vector_rank}, "
+            f"bm25={result.bm25_rank}{rerank}) ---"
+        )
+        print(result.document.page_content)
 
 
 def main() -> None:
@@ -101,10 +114,34 @@ def main() -> None:
         show_retrieval(args.question)
         return
 
-    result = agent.invoke(
-        {"messages": [HumanMessage(content=args.question)]}
-    )
-    print(result["messages"][-1].content)
+    final_answer = None
+    try:
+        for update in agent.stream(
+            {"messages": [HumanMessage(content=args.question)]},
+            {"recursion_limit": 7},
+            stream_mode="updates",
+        ):
+            for node, state in update.items():
+                messages = state.get("messages", []) if isinstance(state, dict) else []
+                if not messages:
+                    continue
+
+                message = messages[-1]
+                content = getattr(message, "content", "")
+                if content:
+                    print(f"\n[{node}] {content}")
+                    final_answer = content
+
+    except GraphRecursionError:
+        print("\nAgent stopped: the recursion limit was reached before a final answer.")
+        print("Showing retrieved document chunks instead:")
+        show_retrieval(args.question)
+        return
+
+    if final_answer:
+        return
+
+    print("No response was produced.")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ from langchain_openai import OpenAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import SecretStr
 
+from rag_custom.retrieval import chunk_id, save_bm25_index
+
 load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -93,10 +95,14 @@ def main() -> None:
     )
     chunks = splitter.split_documents(raw_docs)
 
+    ids = []
+    for index, document in enumerate(chunks):
+        identifier = chunk_id(document, index)
+        document.metadata["chunk_id"] = identifier
+        ids.append(identifier)
+
     embeddings = get_embeddings()
 
-    # Rebuild the collection for a clean MVP ingestion: no duplicate chunks,
-    # removed documents, or stale embeddings remain after a source update.
     existing_store = Chroma(
         collection_name=COLLECTION_NAME,
         embedding_function=embeddings,
@@ -105,19 +111,20 @@ def main() -> None:
     try:
         existing_store.delete_collection()
     except Exception:
-        # The collection does not exist on the first ingestion.
         pass
 
-    vectorstore = Chroma.from_documents(
+    Chroma.from_documents(
         documents=chunks,
+        ids=ids,
         embedding=embeddings,
         collection_name=COLLECTION_NAME,
         persist_directory=str(CHROMA_DIR),
     )
+    save_bm25_index(chunks, CHROMA_DIR)
 
     print(
         f"Ingested {len(chunks)} chunks from {len(raw_docs)} raw documents/pages "
-        f"into {COLLECTION_NAME}."
+        f"into {COLLECTION_NAME} and rebuilt the BM25 corpus."
     )
 
 
