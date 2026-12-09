@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import logging
@@ -8,6 +10,8 @@ from pathlib import Path
 from typing import Any, Iterable, Protocol
 
 from langchain_core.documents import Document
+
+from rag_custom.observability import RunTimingRecorder
 
 BM25_CORPUS_FILE = "bm25_corpus.json"
 TOKEN_PATTERN = re.compile(r"\b\w+\b", re.UNICODE)
@@ -185,6 +189,7 @@ def hybrid_retrieve(
     vectorstore,
     bm25_directory: Path,
     reranker: SentenceTransformerReranker | None,
+    timings: RunTimingRecorder | None = None,
 ) -> list[RetrievedChunk]:
     vector_limit = int(os.getenv("VECTOR_CANDIDATES", "30"))
     bm25_limit = int(os.getenv("BM25_CANDIDATES", "30"))
@@ -193,47 +198,60 @@ def hybrid_retrieve(
     bm25_weight = float(os.getenv("HYBRID_BM25_WEIGHT", "1.0"))
     vector_weight = float(os.getenv("HYBRID_VECTOR_WEIGHT", "1.0"))
 
-    vector_results = vectorstore.similarity_search(query, k=vector_limit)
+    if timings is None:
+        timings = RunTimingRecorder(
+            Path(os.devnull),
+            question=query,
+            mode="internal",
+        )
 
-    bm25 = BM25Index.load(bm25_directory)
-    bm25_results = bm25.search(query, bm25_limit) if bm25 is not None else []
+    with timings.step("vector_search"):
+        vector_results = vectorstore.similarity_search(query, k=vector_limit)
 
-    fused = reciprocal_rank_fusion(
-        [vector_results, bm25_results],
-        weights=[vector_weight, bm25_weight],
-    )
-    candidates = fused[:rerank_limit]
-    documents = [item[0] for item in candidates]
+    with timings.step("bm25_load"):
+        bm25 = BM25Index.load(bm25_directory)
+    with timings.step("bm25_search"):
+        bm25_results = bm25.search(query, bm25_limit) if bm25 is not None else []
+
+    with timings.step("reciprocal_rank_fusion"):
+        fused = reciprocal_rank_fusion(
+            [vector_results, bm25_results],
+            weights=[vector_weight, bm25_weight],
+        )
+        candidates = fused[:rerank_limit]
+        documents = [item[0] for item in candidates]
 
     rerank_scores: list[float] | None = None
     if reranker is not None and documents:
-        try:
-            rerank_scores = reranker.rerank(query, documents)
-        except Exception as exc:
-            log.warning("Reranker unavailable; using fused ranking: %s", exc)
+        with timings.step("cross_encoder_reranking"):
+            try:
+                rerank_scores = reranker.rerank(query, documents)
+            except Exception as exc:
+                log.warning("Reranker unavailable; using fused ranking: %s", exc)
 
-    retrieved: list[RetrievedChunk] = []
-    for index, (document, fused_score, vector_rank, bm25_rank) in enumerate(candidates):
-        rerank_score = rerank_scores[index] if rerank_scores is not None else None
-        retrieved.append(
-            RetrievedChunk(
-                document=document,
-                fused_score=fused_score,
-                rerank_score=rerank_score,
-                vector_rank=vector_rank,
-                bm25_rank=bm25_rank,
+    with timings.step("rank_results"):
+        retrieved: list[RetrievedChunk] = []
+        for index, (document, fused_score, vector_rank, bm25_rank) in enumerate(candidates):
+            rerank_score = rerank_scores[index] if rerank_scores is not None else None
+            retrieved.append(
+                RetrievedChunk(
+                    document=document,
+                    fused_score=fused_score,
+                    rerank_score=rerank_score,
+                    vector_rank=vector_rank,
+                    bm25_rank=bm25_rank,
+                )
             )
-        )
 
-    if rerank_scores is not None:
-        retrieved.sort(
-            key=lambda item: item.rerank_score
-            if item.rerank_score is not None
-            else float("-inf"),
-            reverse=True,
-        )
+        if rerank_scores is not None:
+            retrieved.sort(
+                key=lambda item: item.rerank_score
+                if item.rerank_score is not None
+                else float("-inf"),
+                reverse=True,
+            )
 
-    return retrieved[:top_k]
+        return retrieved[:top_k]
 
 
 def format_location(document: Document) -> str:

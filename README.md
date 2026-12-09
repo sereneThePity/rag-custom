@@ -37,6 +37,42 @@ Retrieval runs BM25 and Chroma vector search, deduplicates and fuses candidates 
 
 Responses are citation-enforced: the system refuses if reranking is unavailable, evidence is below the configured threshold, citations are malformed or unknown, or the cited evidence does not support the generated claims.
 
+## Test the API outside the RAG pipeline
+
+Run direct requests to the configured OpenRouter chat and embedding endpoints without Chroma, BM25, reranking, prompt formatting, or claim verification:
+
+```bash
+uv run python api_smoke_test.py
+```
+
+This reports pass/fail and elapsed time for each API independently. Isolate one endpoint or change the deadline when diagnosing a specific failure:
+
+```bash
+uv run python api_smoke_test.py --chat-only --timeout 15
+uv run python api_smoke_test.py --embeddings-only --timeout 15
+```
+
+`API_SMOKE_TIMEOUT` can set the default per-request timeout. A passing embedding test plus a failing chat test indicates that connectivity/authentication works but the configured chat model or provider route is timing out.
+
+## Prompt architecture
+
+System and user prompts are versioned architecture artifacts in `config/prompts.toml`. The `version` value is recorded with every run so prompt changes can be correlated with answer and latency changes. Update the version whenever a prompt changes. `PROMPTS_CONFIG` can point to another TOML file; relative paths are resolved from the project root.
+
+The loader validates both the prompt sections and their required placeholders before a query runs:
+
+- `[claim_generation]`: `{question}` and `{context}`
+- `[claim_verification]`: `{question}` and `{claims}`
+
+## Run and step timings
+
+Every query appends detailed timing rows to `logs/run_timings.csv`; the file is created automatically. Rows with the same `run_id` belong to one run, and `step=total_run` contains the complete elapsed time. Individual steps cover setup, dense and lexical retrieval, fusion, reranking, evidence preparation, claim generation, verification, and rendering. Failed steps include the exception in the `detail` column.
+
+Use `-v` to print the timings to the terminal as well:
+
+```bash
+uv run python main.py "your question" -v
+```
+
 ## Retrieval and citation configuration
 
 - `VECTOR_CANDIDATES`: dense candidates to retrieve, default `30`

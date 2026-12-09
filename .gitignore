@@ -14,3 +14,6 @@ chroma_db/
 
 # Environment secrets
 .env
+
+# Local observability data (may contain user queries)
+logs/

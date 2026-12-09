@@ -2,7 +2,6 @@ import argparse
 import logging
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Literal, TypeVar
 
@@ -12,6 +11,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from rag_custom.observability import RunTimingRecorder
+from rag_custom.prompt_config import PromptConfig, load_prompt_config
 from rag_custom.retrieval import (
     RetrievedChunk,
     format_location,
@@ -23,6 +24,7 @@ load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 CHROMA_DIR = PROJECT_ROOT / "chroma_db"
+TIMINGS_CSV = PROJECT_ROOT / "logs" / "run_timings.csv"
 COLLECTION_NAME = os.getenv("CHROMA_COLLECTION", "rag_docs")
 OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "openai/gpt-4o-mini")
@@ -145,25 +147,35 @@ def parse_json_model(response, model_type: type[ModelT]) -> ModelT | None:
         return None
 
 
-def timed_invoke(llm: ChatOpenAI, label: str, messages):
-    started = time.perf_counter()
-    response = llm.invoke(messages)
-    log.info("%s finished in %.1fs", label, time.perf_counter() - started)
-    return response
+def timed_invoke(
+    llm: ChatOpenAI,
+    label: str,
+    messages,
+    timings: RunTimingRecorder,
+):
+    with timings.step(label):
+        return llm.invoke(messages)
 
 
-def generate_claims(llm: ChatOpenAI, question: str, context: str) -> GroundedAnswer | None:
-    response = timed_invoke(llm, "claim generation", [
-        SystemMessage(content=(
-            "Answer only from the retrieved evidence. Each claim must cite one or more "
-            'evidence numbers shown in square brackets, e.g. "1". '
-            "Do not add uncited claims, common knowledge, or speculation. "
-            'If the evidence is insufficient, return {"claims":[]}. '
-            'Return only JSON: {"claims":[{"text":"...","citations":["1"]}]}'
-        )),
-        HumanMessage(content=f"Question: {question}\n\nRetrieved evidence:\n{context}"),
-    ])
-    return parse_json_model(response, GroundedAnswer)
+def generate_claims(
+    llm: ChatOpenAI,
+    question: str,
+    context: str,
+    prompts: PromptConfig,
+    timings: RunTimingRecorder,
+) -> GroundedAnswer | None:
+    prompt = prompts.claim_generation
+    response = timed_invoke(
+        llm,
+        "claim_generation",
+        [
+            SystemMessage(content=prompt.system),
+            HumanMessage(content=prompt.render_human({"question": question, "context": context})),
+        ],
+        timings,
+    )
+    with timings.step("parse_claims"):
+        return parse_json_model(response, GroundedAnswer)
 
 
 def verify_claims(
@@ -171,6 +183,8 @@ def verify_claims(
     question: str,
     answer: GroundedAnswer,
     evidence: dict[str, RetrievedChunk],
+    prompts: PromptConfig,
+    timings: RunTimingRecorder,
 ) -> bool:
     sections = []
     for index, claim in enumerate(answer.claims):
@@ -180,25 +194,31 @@ def verify_claims(
         )
         sections.append(f"Claim {index}: {claim.text}\nCited evidence:\n{cited}")
 
-    response = timed_invoke(llm, "claim verification", [
-        SystemMessage(content=(
-            "You verify whether each claim is supported by only its cited evidence. "
-            "Do not use outside knowledge. Return only JSON: "
-            '{"verdicts":[{"claim_index":0,"verdict":"supported"}]}. '
-            "Verdict must be supported, unsupported, or insufficient."
-        )),
-        HumanMessage(content=f"Question: {question}\n\nClaims to verify:\n\n" + "\n\n".join(sections)),
-    ])
-    verification = parse_json_model(response, EvidenceVerification)
-    if verification is None:
-        log.warning("Verifier returned unparseable output.")
-        return False
-
-    verdicts = {item.claim_index: item.verdict for item in verification.verdicts}
-    log.info("Verdicts: %s", verdicts)
-    return set(verdicts) == set(range(len(answer.claims))) and all(
-        verdict == "supported" for verdict in verdicts.values()
+    prompt = prompts.claim_verification
+    response = timed_invoke(
+        llm,
+        "claim_verification",
+        [
+            SystemMessage(content=prompt.system),
+            HumanMessage(
+                content=prompt.render_human(
+                    {"question": question, "claims": "\n\n".join(sections)}
+                )
+            ),
+        ],
+        timings,
     )
+    with timings.step("parse_verification"):
+        verification = parse_json_model(response, EvidenceVerification)
+        if verification is None:
+            log.warning("Verifier returned unparseable output.")
+            return False
+
+        verdicts = {item.claim_index: item.verdict for item in verification.verdicts}
+        log.info("Verdicts: %s", verdicts)
+        return set(verdicts) == set(range(len(answer.claims))) and all(
+            verdict == "supported" for verdict in verdicts.values()
+        )
 
 
 def render_answer(answer: GroundedAnswer, evidence: dict[str, RetrievedChunk]) -> str:
@@ -211,8 +231,13 @@ def render_answer(answer: GroundedAnswer, evidence: dict[str, RetrievedChunk]) -
     return "\n".join(lines) + "\n\nSources:\n" + "\n".join(sources)
 
 
-def show_retrieval(question: str, vectorstore: Chroma, reranker) -> None:
-    results = hybrid_retrieve(question, vectorstore, CHROMA_DIR, reranker)
+def show_retrieval(
+    question: str,
+    vectorstore: Chroma,
+    reranker,
+    timings: RunTimingRecorder,
+) -> None:
+    results = hybrid_retrieve(question, vectorstore, CHROMA_DIR, reranker, timings)
     for index, result in enumerate(results, start=1):
         rerank = f", rerank={result.rerank_score:.4f}" if result.rerank_score is not None else ""
         print(
@@ -229,23 +254,33 @@ def show_retrieval(question: str, vectorstore: Chroma, reranker) -> None:
     )
 
 
-def answer_question(question: str, vectorstore: Chroma, llm: ChatOpenAI, reranker) -> str:
-    started = time.perf_counter()
-    results = hybrid_retrieve(question, vectorstore, CHROMA_DIR, reranker)
+def answer_question(
+    question: str,
+    vectorstore: Chroma,
+    llm: ChatOpenAI,
+    reranker,
+    prompts: PromptConfig,
+    timings: RunTimingRecorder,
+) -> str:
+    results = hybrid_retrieve(question, vectorstore, CHROMA_DIR, reranker, timings)
     log.info(
-        "Retrieved %d chunk(s) in %.1fs (reranker=%s)",
-        len(results), time.perf_counter() - started, "on" if reranker else "off",
+        "Retrieved %d chunk(s) (reranker=%s)",
+        len(results),
+        "on" if reranker else "off",
     )
 
-    if not evidence_gate(results, reranker):
+    with timings.step("evidence_gate"):
+        has_evidence = evidence_gate(results, reranker)
+    if not has_evidence:
         log.info("Evidence gate failed.")
         return REFUSAL_MESSAGE
 
-    evidence = build_evidence(results)
-    context = format_citation_context(evidence)
+    with timings.step("build_citation_context"):
+        evidence = build_evidence(results)
+        context = format_citation_context(evidence)
     log.info("Answer context: %d chunk(s), %d characters", len(evidence), len(context))
 
-    answer = generate_claims(llm, question, context)
+    answer = generate_claims(llm, question, context, prompts, timings)
     if answer is None:
         log.warning("Model returned invalid claims JSON.")
         return REFUSAL_MESSAGE
@@ -256,11 +291,14 @@ def answer_question(question: str, vectorstore: Chroma, llm: ChatOpenAI, reranke
         log.warning("Model cited an unknown evidence number.")
         return REFUSAL_MESSAGE
 
-    if VERIFY_CLAIMS and not verify_claims(llm, question, answer, evidence):
+    if VERIFY_CLAIMS and not verify_claims(
+        llm, question, answer, evidence, prompts, timings
+    ):
         log.info("Claim verification failed.")
         return REFUSAL_MESSAGE
 
-    return render_answer(answer, evidence)
+    with timings.step("render_answer"):
+        return render_answer(answer, evidence)
 
 
 def main() -> None:
@@ -279,18 +317,38 @@ def main() -> None:
         format="[%(levelname)s] %(message)s",
     )
 
+    mode = "retrieval_only" if args.retrieval_only else "answer"
+    timings = RunTimingRecorder(TIMINGS_CSV, args.question, mode)
+    status = "started"
+    exit_code = 0
     try:
-        api_key = get_api_key()
-        vectorstore = build_vectorstore(api_key)
-        reranker = get_reranker()
+        with timings.step("load_prompt_config"):
+            prompts = load_prompt_config()
+            timings.prompt_version = prompts.version
+
+        with timings.step("load_api_key"):
+            api_key = get_api_key()
+        with timings.step("build_vectorstore"):
+            vectorstore = build_vectorstore(api_key)
+        with timings.step("build_reranker"):
+            reranker = get_reranker()
         if args.retrieval_only:
-            show_retrieval(args.question, vectorstore, reranker)
-            return
-        print(answer_question(args.question, vectorstore, build_llm(api_key), reranker))
+            show_retrieval(args.question, vectorstore, reranker, timings)
+        else:
+            with timings.step("build_llm"):
+                llm = build_llm(api_key)
+            print(answer_question(args.question, vectorstore, llm, reranker, prompts, timings))
+        status = "completed"
     except Exception as exc:
         # Infrastructure failures (timeout, auth, network) must not look like "no evidence".
+        status = f"error:{type(exc).__name__}"
         print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
-        sys.exit(1)
+        exit_code = 1
+    finally:
+        timings.write(status)
+
+    if exit_code:
+        raise SystemExit(exit_code)
 
 
 if __name__ == "__main__":
