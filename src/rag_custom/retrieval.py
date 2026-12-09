@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -10,6 +11,8 @@ from langchain_core.documents import Document
 
 BM25_CORPUS_FILE = "bm25_corpus.json"
 TOKEN_PATTERN = re.compile(r"\b\w+\b", re.UNICODE)
+
+log = logging.getLogger("rag")
 
 
 def tokenize(text: str) -> list[str]:
@@ -25,10 +28,6 @@ def chunk_id(document: Document, index: int = 0) -> str:
     page = str(document.metadata.get("page", ""))
     payload = f"{source}|{page}|{index}|{document.page_content}".encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:20]
-
-
-def document_key(document: Document, fallback_index: int = 0) -> str:
-    return chunk_id(document, fallback_index)
 
 
 @dataclass
@@ -116,7 +115,7 @@ def reciprocal_rank_fusion(
     for list_index, documents in enumerate(result_lists):
         weight = weights[list_index] if list_index < len(weights) else 1.0
         for rank, document in enumerate(documents, start=1):
-            key = document_key(document, rank - 1)
+            key = chunk_id(document, rank - 1)
             entry = fused.setdefault(
                 key,
                 {
@@ -211,7 +210,7 @@ def hybrid_retrieve(
         try:
             rerank_scores = reranker.rerank(query, documents)
         except Exception as exc:
-            print(f"Reranker unavailable; using fused ranking: {exc}")
+            log.warning("Reranker unavailable; using fused ranking: %s", exc)
 
     retrieved: list[RetrievedChunk] = []
     for index, (document, fused_score, vector_rank, bm25_rank) in enumerate(candidates):
