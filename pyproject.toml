@@ -1,7 +1,7 @@
 [project]
 name = "rag-custom"
 version = "0.1.0"
-description = "Add your description here"
+description = "Citation-enforced local RAG application with hybrid retrieval"
 readme = "README.md"
 authors = [
     { name = "sereneThePity", email = "weekndsonn@gmail.com" }

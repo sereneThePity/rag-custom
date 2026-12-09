@@ -1,2 +1,3 @@
-def main() -> None:
-    print("Hello from rag-custom!")
+from rag_custom.cli import main
+
+__all__ = ["main"]

@@ -1,7 +1,5 @@
-import os
-from pathlib import Path
+from __future__ import annotations
 
-from dotenv import load_dotenv
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import (
     PyPDFLoader,
@@ -14,15 +12,12 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import SecretStr
 
 from rag_custom.retrieval import chunk_id, save_bm25_index
+from rag_custom.settings import CHROMA_DIR, DOCS_DIR, PROJECT_ROOT, load_settings
 
-load_dotenv()
-
-PROJECT_ROOT = Path(__file__).resolve().parent
-DOCS_DIR = PROJECT_ROOT / "data" / "docs"
-CHROMA_DIR = PROJECT_ROOT / "chroma_db"
-COLLECTION_NAME = os.getenv("CHROMA_COLLECTION", "rag_docs")
-OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "openai/text-embedding-3-small")
+SETTINGS = load_settings()
+COLLECTION_NAME = SETTINGS.collection_name
+OPENROUTER_BASE_URL = SETTINGS.openrouter_base_url
+EMBEDDING_MODEL = SETTINGS.embedding_model
 
 
 def load_raw_docs() -> list[Document]:
@@ -50,11 +45,7 @@ def load_raw_docs() -> list[Document]:
             document.metadata["file_type"] = path.suffix.lower().lstrip(".")
         docs.extend(loaded)
 
-    urls = [
-        url.strip()
-        for url in os.getenv("DOC_URLS", "").split(",")
-        if url.strip()
-    ]
+    urls = list(SETTINGS.doc_urls)
     for url in urls:
         try:
             loaded = WebBaseLoader(url).load()
@@ -71,10 +62,7 @@ def load_raw_docs() -> list[Document]:
 
 
 def get_embeddings() -> OpenAIEmbeddings:
-    api_key = os.getenv("OPENROUTER_API_KEY")
-    if not api_key:
-        raise RuntimeError("Set OPENROUTER_API_KEY in your environment or .env file.")
-
+    api_key = SETTINGS.require_api_key()
     return OpenAIEmbeddings(
         model=EMBEDDING_MODEL,
         api_key=SecretStr(api_key),
@@ -110,8 +98,8 @@ def main() -> None:
     )
     try:
         existing_store.delete_collection()
-    except Exception:
-        pass
+    except Exception as exc:
+        raise RuntimeError("Unable to clear the existing Chroma collection.") from exc
 
     Chroma.from_documents(
         documents=chunks,

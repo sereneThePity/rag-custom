@@ -3,15 +3,19 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Protocol
+from typing import Iterable, Protocol
 
 from langchain_core.documents import Document
 
 from rag_custom.observability import RunTimingRecorder
+from rag_custom.settings import load_settings
+
+SETTINGS = load_settings()
 
 BM25_CORPUS_FILE = "bm25_corpus.json"
 TOKEN_PATTERN = re.compile(r"\b\w+\b", re.UNICODE)
@@ -43,12 +47,20 @@ class RetrievedChunk:
     bm25_rank: int | None = None
 
 
+@dataclass
+class _FusedEntry:
+    document: Document
+    score: float = 0.0
+    vector_rank: int | None = None
+    bm25_rank: int | None = None
+
+
 class SentenceTransformerReranker(Protocol):
     def rerank(self, query: str, documents: list[Document]) -> list[float]: ...
 
 
 class BM25Index:
-    def __init__(self, corpus: list[dict], directory: Path):
+    def __init__(self, corpus: list[dict]):
         try:
             from rank_bm25 import BM25Okapi
         except ImportError as exc:
@@ -56,7 +68,6 @@ class BM25Index:
                 "BM25 support is not installed. Run `uv sync` after installing the project dependencies."
             ) from exc
 
-        self.directory = directory
         self.corpus = corpus
         self.documents = [
             Document(page_content=item["page_content"], metadata=item["metadata"])
@@ -64,6 +75,7 @@ class BM25Index:
         ]
         tokenized_corpus = [tokenize(item["page_content"]) for item in corpus]
         self.index = BM25Okapi(tokenized_corpus) if corpus else None
+        self.tokenized_corpus = tokenized_corpus
 
     @classmethod
     def load(cls, directory: Path) -> "BM25Index | None":
@@ -73,21 +85,23 @@ class BM25Index:
 
         with corpus_path.open("r", encoding="utf-8") as handle:
             corpus = json.load(handle)
-        return cls(corpus, directory)
+        return cls(corpus)
 
     def search(self, query: str, limit: int) -> list[Document]:
         if self.index is None or not self.documents:
             return []
 
         scores = self.index.get_scores(tokenize(query))
-        ranked_indices = sorted(
-            range(len(scores)), key=lambda index: scores[index], reverse=True
-        )
-        return [
-            self.documents[index]
-            for index in ranked_indices[:limit]
-            if scores[index] > 0
+        query_tokens = set(tokenize(query))
+        matching_indices = [
+            index
+            for index, score in enumerate(scores)
+            if query_tokens.intersection(self.tokenized_corpus[index]) or score > 0
         ]
+        ranked_indices = sorted(
+            matching_indices, key=lambda index: scores[index], reverse=True
+        )
+        return [self.documents[index] for index in ranked_indices[:limit]]
 
 
 def save_bm25_index(chunks: Iterable[Document], directory: Path) -> None:
@@ -115,37 +129,25 @@ def reciprocal_rank_fusion(
     if weights is None:
         weights = [1.0] * len(result_lists)
 
-    fused: dict[str, dict[str, Any]] = {}
+    fused: dict[str, _FusedEntry] = {}
     for list_index, documents in enumerate(result_lists):
         weight = weights[list_index] if list_index < len(weights) else 1.0
         for rank, document in enumerate(documents, start=1):
             key = chunk_id(document, rank - 1)
-            entry = fused.setdefault(
-                key,
-                {
-                    "document": document,
-                    "score": 0.0,
-                    "vector_rank": None,
-                    "bm25_rank": None,
-                },
-            )
-            entry["score"] = float(entry["score"]) + weight / (60.0 + rank)
+            entry = fused.setdefault(key, _FusedEntry(document=document))
+            entry.score += weight / (60.0 + rank)
             if list_index == 0:
-                entry["vector_rank"] = rank
+                entry.vector_rank = rank
             elif list_index == 1:
-                entry["bm25_rank"] = rank
+                entry.bm25_rank = rank
 
-    ranked = sorted(
-        fused.values(),
-        key=lambda entry: float(entry["score"]),
-        reverse=True,
-    )
+    ranked = sorted(fused.values(), key=lambda entry: entry.score, reverse=True)
     return [
         (
-            entry["document"],
-            float(entry["score"]),
-            entry["vector_rank"],
-            entry["bm25_rank"],
+            entry.document,
+            entry.score,
+            entry.vector_rank,
+            entry.bm25_rank,
         )
         for entry in ranked
     ]
@@ -174,14 +176,9 @@ class LocalSentenceTransformerReranker:
 
 
 def get_reranker() -> SentenceTransformerReranker | None:
-    enabled = os.getenv("RERANK_ENABLED", "true").strip().lower()
-    if enabled in {"", "0", "false", "no", "off", "none"}:
+    if not SETTINGS.rerank_enabled:
         return None
-
-    model_name = os.getenv(
-        "RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    )
-    return LocalSentenceTransformerReranker(model_name)
+    return LocalSentenceTransformerReranker(SETTINGS.rerank_model)
 
 
 def hybrid_retrieve(
@@ -191,12 +188,12 @@ def hybrid_retrieve(
     reranker: SentenceTransformerReranker | None,
     timings: RunTimingRecorder | None = None,
 ) -> list[RetrievedChunk]:
-    vector_limit = int(os.getenv("VECTOR_CANDIDATES", "30"))
-    bm25_limit = int(os.getenv("BM25_CANDIDATES", "30"))
-    rerank_limit = int(os.getenv("RERANK_CANDIDATES", "40"))
-    top_k = int(os.getenv("RERANK_TOP_K", "4"))
-    bm25_weight = float(os.getenv("HYBRID_BM25_WEIGHT", "1.0"))
-    vector_weight = float(os.getenv("HYBRID_VECTOR_WEIGHT", "1.0"))
+    vector_limit = SETTINGS.vector_candidates
+    bm25_limit = SETTINGS.bm25_candidates
+    rerank_limit = SETTINGS.rerank_candidates
+    top_k = SETTINGS.rerank_top_k
+    bm25_weight = SETTINGS.hybrid_bm25_weight
+    vector_weight = SETTINGS.hybrid_vector_weight
 
     if timings is None:
         timings = RunTimingRecorder(
@@ -225,8 +222,13 @@ def hybrid_retrieve(
     if reranker is not None and documents:
         with timings.step("cross_encoder_reranking"):
             try:
-                rerank_scores = reranker.rerank(query, documents)
+                rerank_scores = [float(score) for score in reranker.rerank(query, documents)]
+                if len(rerank_scores) != len(documents):
+                    raise ValueError("Reranker returned the wrong number of scores.")
+                if not all(math.isfinite(score) for score in rerank_scores):
+                    raise ValueError("Reranker returned a non-finite score.")
             except Exception as exc:
+                rerank_scores = None
                 log.warning("Reranker unavailable; using fused ranking: %s", exc)
 
     with timings.step("rank_results"):

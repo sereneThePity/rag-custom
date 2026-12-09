@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Generator
 
 log = logging.getLogger("rag")
 CSV_FIELDS = (
@@ -54,7 +54,7 @@ class RunTimingRecorder:
         self._written = False
 
     @contextmanager
-    def step(self, name: str, detail: str = "") -> Iterator[None]:
+    def step(self, name: str, detail: str = "") -> Generator[None, None, None]:
         started = time.perf_counter()
         step_detail = detail
         try:

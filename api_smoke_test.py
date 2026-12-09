@@ -10,13 +10,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from dotenv import load_dotenv
-
-load_dotenv()
-
-DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_CHAT_MODEL = "openai/gpt-4o-mini"
-DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
+from rag_custom.settings import load_settings
 
 
 @dataclass(frozen=True)
@@ -116,14 +110,17 @@ def main() -> None:
     if args.timeout <= 0:
         parser.error("--timeout must be greater than zero")
 
-    api_key = os.getenv("OPENROUTER_API_KEY")
-    if not api_key:
-        print("ERROR: OPENROUTER_API_KEY is not configured.", file=sys.stderr)
-        raise SystemExit(1)
+    settings = load_settings()
 
-    base_url = os.getenv("OPENROUTER_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
-    chat_model = os.getenv("CHAT_MODEL", DEFAULT_CHAT_MODEL)
-    embedding_model = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+    try:
+        api_key = settings.require_api_key()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+    base_url = settings.openrouter_base_url.rstrip("/")
+    chat_model = settings.chat_model
+    embedding_model = settings.embedding_model
 
     results: list[ApiResult] = []
     if not args.chat_only:

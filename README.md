@@ -3,13 +3,18 @@
 ## Setup
 
 ```bash
-cp .env.example .env
 uv sync
 ```
 
-Set `OPENROUTER_API_KEY` in `.env`. Optionally change `CHAT_MODEL`, `EMBEDDING_MODEL`, or `CHROMA_COLLECTION`.
+Ensure the existing `.env` file contains `OPENROUTER_API_KEY`. Optionally change `CHAT_MODEL`, `EMBEDDING_MODEL`, or `CHROMA_COLLECTION` there.
 
 Add PDFs, Markdown, or text files to `data/docs/`. For web pages, set `DOC_URLS` to comma-separated URLs.
+
+Run the offline regression suite with:
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
 
 ## Ingest documents
 
