@@ -141,6 +141,32 @@ def timed_invoke(llm: ChatOpenAI, label: str, messages, timings: RunTimingRecord
         return llm.invoke(messages)
 
 
+def timed_structured_invoke(
+    llm: ChatOpenAI,
+    model_type: type[ModelT],
+    label: str,
+    messages,
+    timings: RunTimingRecorder,
+) -> ModelT:
+    structured_llm = llm.with_structured_output(
+        model_type,
+        method="json_schema",
+        strict=True,
+        include_raw=True,
+    )
+    with timings.step(label):
+        result = structured_llm.invoke(messages)
+
+    raw_response = result["raw"]
+    print(f"\n--- Raw {label} response ---", file=sys.stderr)
+    print(raw_response.content, file=sys.stderr)
+    print(f"--- End raw {label} response ---", file=sys.stderr)
+
+    if result["parsing_error"] is not None:
+        raise ValueError(str(result["parsing_error"]))
+    return model_type.model_validate(result["parsed"])
+
+
 def generate_claims(
     llm: ChatOpenAI,
     question: str,
@@ -149,17 +175,24 @@ def generate_claims(
     timings: RunTimingRecorder,
 ) -> GroundedAnswer | None:
     prompt = prompts.claim_generation
-    response = timed_invoke(
-        llm,
-        "claim_generation",
-        [
-            SystemMessage(content=prompt.system),
-            HumanMessage(content=prompt.render_human({"question": question, "context": context})),
-        ],
-        timings,
-    )
-    with timings.step("parse_claims"):
-        return parse_json_model(response, GroundedAnswer)
+    try:
+        return timed_structured_invoke(
+            llm,
+            GroundedAnswer,
+            "claim_generation",
+            [
+                SystemMessage(content=prompt.system),
+                HumanMessage(
+                    content=prompt.render_human(
+                        {"question": question, "context": context}
+                    )
+                ),
+            ],
+            timings,
+        )
+    except ValueError as exc:
+        log.warning("Model returned invalid structured claims: %s", exc)
+        return None
 
 
 def verify_claims(
@@ -179,32 +212,32 @@ def verify_claims(
         sections.append(f"Claim {index}: {claim.text}\nCited evidence:\n{cited}")
 
     prompt = prompts.claim_verification
-    response = timed_invoke(
-        llm,
-        "claim_verification",
-        [
-            SystemMessage(content=prompt.system),
-            HumanMessage(
-                content=prompt.render_human(
-                    {"question": question, "claims": "\n\n".join(sections)}
-                )
-            ),
-        ],
-        timings,
-    )
-    with timings.step("parse_verification"):
-        verification = parse_json_model(response, EvidenceVerification)
-        if verification is None:
-            log.warning("Verifier returned unparseable output.")
-            return False
-
-        verdicts = {item.claim_index: item.verdict for item in verification.verdicts}
-        log.info("Verdicts: %s", verdicts)
-        return (
-            len(verification.verdicts) == len(answer.claims)
-            and set(verdicts) == set(range(len(answer.claims)))
-            and all(verdict == "supported" for verdict in verdicts.values())
+    try:
+        verification = timed_structured_invoke(
+            llm,
+            EvidenceVerification,
+            "claim_verification",
+            [
+                SystemMessage(content=prompt.system),
+                HumanMessage(
+                    content=prompt.render_human(
+                        {"question": question, "claims": "\n\n".join(sections)}
+                    )
+                ),
+            ],
+            timings,
         )
+    except ValueError as exc:
+        log.warning("Verifier returned invalid structured output: %s", exc)
+        return False
+
+    verdicts = {item.claim_index: item.verdict for item in verification.verdicts}
+    log.info("Verdicts: %s", verdicts)
+    return (
+        len(verification.verdicts) == len(answer.claims)
+        and set(verdicts) == set(range(len(answer.claims)))
+        and all(verdict == "supported" for verdict in verdicts.values())
+    )
 
 
 def render_answer(answer: GroundedAnswer, evidence: dict[str, RetrievedChunk]) -> str:

@@ -59,21 +59,37 @@ class AnsweringTests(unittest.TestCase):
         )
 
         class FakeLlm:
+            structured_kwargs = None
+
+            def with_structured_output(self, schema, **kwargs):
+                self.structured_kwargs = {"schema": schema, **kwargs}
+                return self
+
             def invoke(self, _messages):
                 del _messages
-                return SimpleNamespace(
-                    content=(
-                        '{"verdicts":['
-                        '{"claim_index":0,"verdict":"supported"},'
-                        '{"claim_index":0,"verdict":"supported"}]}'
-                    )
-                )
+                return {
+                    "raw": SimpleNamespace(
+                        content=(
+                            '{"verdicts":['
+                            '{"claim_index":0,"verdict":"supported"},'
+                            '{"claim_index":0,"verdict":"supported"}]}'
+                        )
+                    ),
+                    "parsed": {
+                        "verdicts": [
+                            {"claim_index": 0, "verdict": "supported"},
+                            {"claim_index": 0, "verdict": "supported"},
+                        ]
+                    },
+                    "parsing_error": None,
+                }
 
         timings = RunTimingRecorder(Path(os.devnull), "question", "test")
+        llm = FakeLlm()
 
         self.assertFalse(
             verify_claims(
-                cast(ChatOpenAI, FakeLlm()),
+                cast(ChatOpenAI, llm),
                 "question",
                 answer,
                 evidence(),
@@ -81,6 +97,12 @@ class AnsweringTests(unittest.TestCase):
                 timings,
             )
         )
+        self.assertIsNotNone(llm.structured_kwargs)
+        assert llm.structured_kwargs is not None
+        self.assertEqual(llm.structured_kwargs["schema"].__name__, "EvidenceVerification")
+        self.assertEqual(llm.structured_kwargs["method"], "json_schema")
+        self.assertTrue(llm.structured_kwargs["strict"])
+        self.assertTrue(llm.structured_kwargs["include_raw"])
 
 
 if __name__ == "__main__":
