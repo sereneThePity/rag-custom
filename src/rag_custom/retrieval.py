@@ -8,6 +8,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Iterable, Protocol
 
 from langchain_core.documents import Document
@@ -157,11 +158,14 @@ class LocalSentenceTransformerReranker:
     def __init__(self, model_name: str):
         self.model_name = model_name
         self._model = None
+        self._load_lock = Lock()
 
-    def rerank(self, query: str, documents: list[Document]) -> list[float]:
-        if not documents:
-            return []
-        if self._model is None:
+    def warmup(self) -> None:
+        if self._model is not None:
+            return
+        with self._load_lock:
+            if self._model is not None:
+                return
             try:
                 from sentence_transformers import CrossEncoder
             except ImportError as exc:
@@ -170,6 +174,12 @@ class LocalSentenceTransformerReranker:
                 ) from exc
             self._model = CrossEncoder(self.model_name)
 
+    def rerank(self, query: str, documents: list[Document]) -> list[float]:
+        if not documents:
+            return []
+        self.warmup()
+
+        assert self._model is not None
         pairs = [[query, document.page_content] for document in documents]
         scores = self._model.predict(pairs)
         return [float(score) for score in scores]

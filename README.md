@@ -42,6 +42,33 @@ Retrieval runs BM25 and Chroma vector search, deduplicates and fuses candidates 
 
 Responses are citation-enforced: the system refuses if reranking is unavailable, evidence is below the configured threshold, citations are malformed or unknown, or the cited evidence does not support the generated claims.
 
+## Run the FastAPI service
+
+Start the API after ingesting documents:
+
+```bash
+uv run rag-web
+```
+
+Use `--host`, `--port`, or `--reload` to override the development defaults. The application initializes the prompt configuration, Chroma store, language model, and local reranker during startup while retaining the existing CLI workflow.
+
+Check service state:
+
+```bash
+curl http://127.0.0.1:8000/health
+curl http://127.0.0.1:8000/ready
+```
+
+Send a RAG question:
+
+```bash
+curl -X POST http://127.0.0.1:8000/query \
+  -H 'Content-Type: application/json' \
+  -d '{"question":"How do MCP and ChromaDB fit into a lean MVP?"}'
+```
+
+The response contains the rendered citation-enforced answer, an `answered` or `refused` outcome, and a `run_id`. Each request records API-mode step timings to `logs/run_timings.csv`.
+
 ## Test the API outside the RAG pipeline
 
 Run direct requests to the configured OpenRouter chat and embedding endpoints without Chroma, BM25, reranking, prompt formatting, or claim verification:

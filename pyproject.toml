@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "chromadb>=1.5.9",
+    "fastapi>=0.115",
     "langchain>=1.5.2",
     "langchain-chroma>=1.2.0",
     "langchain-community>=0.4.2",
@@ -21,10 +22,12 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "rank-bm25>=0.2.2",
     "sentence-transformers>=5.2.0",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
 rag-custom = "rag_custom:main"
+rag-web = "rag_custom.api:run_web"
 
 [build-system]
 requires = ["uv_build>=0.12.1,<0.13.0"]
