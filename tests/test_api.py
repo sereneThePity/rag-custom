@@ -229,6 +229,72 @@ class ApiTests(unittest.TestCase):
             self.assertIn("ingestion could not be completed", response.text)
             self.assertNotIn("secret provider error", response.text)
 
+    def test_document_replacement_preserves_name_and_rebuilds_index(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = replace(load_settings(), docs_dir=Path(directory))
+            runtime = replace(ready_runtime(), settings=settings)
+            path = Path(directory) / "guide.txt"
+            path.write_text("Old content", encoding="utf-8")
+            result = IngestionResult(1, 4, 0, "rag_docs")
+            with (
+                patch("rag_custom.api.ingest_documents", return_value=result) as ingest,
+                TestClient(create_app(lambda: runtime)) as client,
+            ):
+                response = client.put(
+                    "/documents/guide.txt",
+                    files={"file": ("updated.txt", b"New content", "text/plain")},
+                )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(path.read_text(encoding="utf-8"), "New content")
+            self.assertEqual(response.json()["uploaded_files"], ["guide.txt"])
+            ingest.assert_called_once_with(settings)
+
+    def test_document_delete_rebuilds_and_removes_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = replace(load_settings(), docs_dir=Path(directory))
+            runtime = replace(ready_runtime(), settings=settings)
+            path = Path(directory) / "guide.txt"
+            path.write_text("Guide", encoding="utf-8")
+            (Path(directory) / "other.txt").write_text("Other", encoding="utf-8")
+            result = IngestionResult(1, 2, 0, "rag_docs")
+            with (
+                patch("rag_custom.api.ingest_documents", return_value=result) as ingest,
+                TestClient(create_app(lambda: runtime)) as client,
+            ):
+                response = client.delete("/documents/guide.txt")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(path.exists())
+            self.assertTrue(response.json()["ready"])
+            ingest.assert_called_once_with(settings)
+
+    def test_deleting_last_document_marks_runtime_unready(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = replace(load_settings(), docs_dir=Path(directory))
+            runtime = replace(ready_runtime(), settings=settings)
+            (Path(directory) / "guide.txt").write_text("Guide", encoding="utf-8")
+            result = IngestionResult(0, 0, 0, "rag_docs")
+            with (
+                patch("rag_custom.api.ingest_documents", return_value=result),
+                TestClient(create_app(lambda: runtime)) as client,
+            ):
+                response = client.delete("/documents/guide.txt")
+                readiness = client.get("/ready")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.json()["ready"])
+            self.assertEqual(readiness.status_code, 503)
+
+    def test_document_operations_reject_paths_outside_docs_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = replace(load_settings(), docs_dir=Path(directory))
+            runtime = replace(ready_runtime(), settings=settings)
+            with TestClient(create_app(lambda: runtime)) as client:
+                response = client.delete("/documents/..%2Fsecret.txt")
+
+            self.assertEqual(response.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
