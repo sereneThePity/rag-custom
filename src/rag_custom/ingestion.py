@@ -108,13 +108,14 @@ def ingest_documents(settings: Settings | None = None) -> IngestionResult:
     except Exception as exc:
         raise RuntimeError("Unable to clear the existing Chroma collection.") from exc
 
-    Chroma.from_documents(
-        documents=chunks,
-        ids=ids,
-        embedding=embeddings,
-        collection_name=settings.collection_name,
-        persist_directory=str(settings.chroma_dir),
-    )
+    if chunks:
+        Chroma.from_documents(
+            documents=chunks,
+            ids=ids,
+            embedding=embeddings,
+            collection_name=settings.collection_name,
+            persist_directory=str(settings.chroma_dir),
+        )
     save_bm25_index(chunks, settings.chroma_dir)
     return IngestionResult(
         raw_documents=len(raw_docs),

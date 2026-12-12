@@ -59,10 +59,15 @@ button:disabled { cursor: not-allowed; }
 .status-copy { color: var(--muted); font-size: 12px; margin: 10px 0 16px; }
 .document-list { display: grid; gap: 7px; max-height: 220px; overflow-y: auto; }
 .empty-docs { border: 1px dashed #cbc5b8; border-radius: 10px; color: #918d81; padding: 18px; text-align: center; font-size: 12px; }
-.document-row { display: grid; grid-template-columns: 34px 1fr; align-items: center; gap: 10px; min-width: 0; padding: 9px; background: rgba(255,255,255,.52); border: 1px solid #e3dfd5; border-radius: 10px; }
+.document-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-width: 0; padding: 9px; background: rgba(255,255,255,.52); border: 1px solid #e3dfd5; border-radius: 10px; }
 .file-glyph { display: grid; place-items: center; width: 32px; height: 36px; background: #e4eee9; color: var(--accent); border-radius: 6px; font-size: 8px; font-weight: 700; }
-.document-row strong { font-size: 12px; font-weight: 500; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
+.document-row strong { font-size: 12px; font-weight: 500; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 145px; }
 .document-row small { color: var(--muted); font-size: 10px; }
+.document-actions { display: flex; flex-direction: column; gap: 4px; }
+.document-actions button { border: 0; background: transparent; color: var(--accent); padding: 2px 3px; font-size: 9px; font-weight: 600; }
+.document-actions button:hover:not(:disabled) { text-decoration: underline; }
+.document-actions .delete-action { color: #a34c3e; }
+.document-actions button:disabled { opacity: .45; }
 .upload-card { margin-top: auto; padding: 18px; border: 1px solid #d8d1c2; border-radius: 15px; background: rgba(255,255,255,.38); }
 .upload-label { display: grid; justify-items: center; gap: 4px; cursor: pointer; }
 .upload-label strong { font-size: 13px; }

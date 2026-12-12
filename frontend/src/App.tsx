@@ -1,9 +1,11 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
 import {
+  deleteDocument,
   DocumentSummary,
   getDocuments,
   getReadiness,
   queryRag,
+  replaceDocument,
   uploadDocuments,
 } from './api'
 
@@ -31,8 +33,10 @@ export default function App() {
   const [asking, setAsking] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
+  const [replacementTarget, setReplacementTarget] = useState<string | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const replacementInputRef = useRef<HTMLInputElement>(null)
 
   async function refreshDocuments() {
     const result = await getDocuments()
@@ -114,6 +118,50 @@ export default function App() {
     }
   }
 
+  function chooseReplacement(name: string) {
+    setReplacementTarget(name)
+    if (replacementInputRef.current) {
+      replacementInputRef.current.value = ''
+      replacementInputRef.current.click()
+    }
+  }
+
+  async function replaceSelectedDocument(file: File | undefined) {
+    if (!file || !replacementTarget || uploading || asking) return
+    const target = replacementTarget
+    setUploading(true)
+    setNotice(null)
+    try {
+      const result = await replaceDocument(target, file)
+      await refreshDocuments()
+      setReady(result.ready)
+      setReadinessReason(result.ready ? 'Knowledge base ready' : 'Replacement complete, but the index is not ready')
+      setNotice({ kind: 'success', text: `Replaced ${target} and rebuilt ${result.chunks} indexed chunks.` })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Replacement failed.' })
+    } finally {
+      setReplacementTarget(null)
+      setUploading(false)
+    }
+  }
+
+  async function removeDocument(name: string) {
+    if (uploading || asking || !window.confirm(`Delete ${name} and rebuild the knowledge base?`)) return
+    setUploading(true)
+    setNotice(null)
+    try {
+      const result = await deleteDocument(name)
+      await refreshDocuments()
+      setReady(result.ready)
+      setReadinessReason(result.ready ? 'Knowledge base ready' : 'The knowledge base is empty; upload a document first.')
+      setNotice({ kind: 'success', text: `Deleted ${name} and rebuilt the knowledge base.` })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Deletion failed.' })
+    } finally {
+      setUploading(false)
+    }
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -142,10 +190,24 @@ export default function App() {
                   <strong title={document.name}>{document.name}</strong>
                   <small>{formatBytes(document.size_bytes)}</small>
                 </div>
+                <div className="document-actions">
+                  <button type="button" onClick={() => chooseReplacement(document.name)} disabled={uploading || asking} aria-label={`Replace ${document.name}`}>Replace</button>
+                  <button type="button" className="delete-action" onClick={() => removeDocument(document.name)} disabled={uploading || asking} aria-label={`Delete ${document.name}`}>Delete</button>
+                </div>
               </div>
             ))}
           </div>
         </section>
+
+        <input
+          ref={replacementInputRef}
+          className="file-input"
+          type="file"
+          hidden
+          accept=".pdf,.md,.markdown,.txt"
+          disabled={uploading || asking}
+          onChange={(event) => replaceSelectedDocument(event.target.files?.[0])}
+        />
 
         <form className="upload-card" onSubmit={submitFiles}>
           <label className="upload-label" htmlFor="documents">

@@ -24,7 +24,7 @@ from rag_custom.cli import (
 from rag_custom.ingestion import ingest_documents
 from rag_custom.observability import RunTimingRecorder
 from rag_custom.prompt_config import PromptConfig, load_prompt_config
-from rag_custom.retrieval import BM25_CORPUS_FILE, get_reranker
+from rag_custom.retrieval import BM25_CORPUS_FILE, BM25Index, get_reranker
 from rag_custom.settings import TIMINGS_CSV, Settings, load_settings
 
 RuntimeInitializer = Callable[[], "RagRuntime"]
@@ -94,6 +94,9 @@ def initialize_runtime() -> RagRuntime:
             raise RuntimeError("Chroma database is unavailable; ingest documents first.")
         if not (settings.chroma_dir / BM25_CORPUS_FILE).is_file():
             raise RuntimeError("BM25 corpus is unavailable; ingest documents first.")
+        bm25 = BM25Index.load(settings.chroma_dir)
+        if bm25 is None or not bm25.documents:
+            raise RuntimeError("The knowledge base is empty; upload a document first.")
 
         reranker = get_reranker()
         if reranker is not None:
@@ -185,6 +188,50 @@ def _save_uploads(files: list[UploadFile], settings: Settings) -> list[str]:
         for upload in files:
             upload.file.close()
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def _document_path(name: str, settings: Settings) -> Path:
+    root = settings.docs_dir.resolve()
+    path = (settings.docs_dir / name).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Document not found.") from exc
+    if not path.is_file() or path.suffix.lower() not in settings.allowed_document_suffixes:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return path
+
+
+def _save_replacement(path: Path, upload: UploadFile, settings: Settings) -> None:
+    original = upload.filename or ""
+    suffix = Path(original).suffix.lower()
+    if suffix not in settings.allowed_document_suffixes:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {suffix or '(none)' }.")
+    if suffix != path.suffix.lower():
+        raise HTTPException(status_code=400, detail="Replacement must use the same file type.")
+
+    staging = path.parent / f".replacement-{uuid.uuid4().hex}"
+    size = 0
+    try:
+        with staging.open("wb") as output:
+            while True:
+                chunk = upload.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > settings.upload_max_file_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            "Replacement exceeds the "
+                            f"{settings.upload_max_file_bytes // (1024 * 1024)} MiB limit."
+                        ),
+                    )
+                output.write(chunk)
+        os.replace(staging, path)
+    finally:
+        upload.file.close()
+        staging.unlink(missing_ok=True)
 
 
 def create_app(initializer: RuntimeInitializer = initialize_runtime) -> FastAPI:
@@ -313,6 +360,75 @@ def create_app(initializer: RuntimeInitializer = initialize_runtime) -> FastAPI:
 
             return IngestionResponse(
                 uploaded_files=uploaded_files,
+                raw_documents=result.raw_documents,
+                chunks=result.chunks,
+                skipped_documents=result.skipped_documents,
+                collection=result.collection,
+                ready=refreshed.ready,
+            )
+
+    @application.put("/documents/{name:path}", response_model=IngestionResponse, tags=["documents"])
+    def replace_document(
+        name: str,
+        request: Request,
+        file: Annotated[UploadFile, File(...)],
+    ) -> IngestionResponse:
+        with OPERATION_LOCK:
+            runtime = cast(RagRuntime, request.app.state.rag)
+            path = _document_path(name, runtime.settings)
+            _save_replacement(path, file, runtime.settings)
+            try:
+                result = ingest_documents(runtime.settings)
+                if result.chunks == 0:
+                    raise RuntimeError("Ingestion produced no indexable chunks.")
+                refreshed = initializer()
+                request.app.state.rag = refreshed
+            except Exception as exc:
+                log.exception("Document replacement failed")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Document was replaced, but ingestion could not be completed.",
+                ) from exc
+
+            return IngestionResponse(
+                uploaded_files=[path.relative_to(runtime.settings.docs_dir).as_posix()],
+                raw_documents=result.raw_documents,
+                chunks=result.chunks,
+                skipped_documents=result.skipped_documents,
+                collection=result.collection,
+                ready=refreshed.ready,
+            )
+
+    @application.delete("/documents/{name:path}", response_model=IngestionResponse, tags=["documents"])
+    def delete_document(name: str, request: Request) -> IngestionResponse:
+        with OPERATION_LOCK:
+            runtime = cast(RagRuntime, request.app.state.rag)
+            path = _document_path(name, runtime.settings)
+            path.unlink()
+            try:
+                result = ingest_documents(runtime.settings)
+                if result.chunks:
+                    refreshed = initializer()
+                else:
+                    refreshed = RagRuntime(
+                        settings=runtime.settings,
+                        prompts=None,
+                        vectorstore=None,
+                        llm=None,
+                        reranker=None,
+                        ready=False,
+                        unavailable_reason="The knowledge base is empty; upload a document first.",
+                    )
+                request.app.state.rag = refreshed
+            except Exception as exc:
+                log.exception("Document deletion failed")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Document was deleted, but ingestion could not be completed.",
+                ) from exc
+
+            return IngestionResponse(
+                uploaded_files=[],
                 raw_documents=result.raw_documents,
                 chunks=result.chunks,
                 skipped_documents=result.skipped_documents,

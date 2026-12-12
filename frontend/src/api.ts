@@ -61,3 +61,13 @@ export function uploadDocuments(files: File[]): Promise<IngestionResponse> {
   files.forEach((file) => body.append('files', file))
   return request('/documents', { method: 'POST', body })
 }
+
+export function replaceDocument(name: string, file: File): Promise<IngestionResponse> {
+  const body = new FormData()
+  body.append('file', file)
+  return request(`/documents/${encodeURIComponent(name)}`, { method: 'PUT', body })
+}
+
+export function deleteDocument(name: string): Promise<IngestionResponse> {
+  return request(`/documents/${encodeURIComponent(name)}`, { method: 'DELETE' })
+}
