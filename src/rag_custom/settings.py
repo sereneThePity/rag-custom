@@ -8,11 +8,20 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CHROMA_DIR = PROJECT_ROOT / "chroma_db"
-DOCS_DIR = PROJECT_ROOT / "data" / "docs"
-TIMINGS_CSV = PROJECT_ROOT / "logs" / "run_timings.csv"
-
 load_dotenv(PROJECT_ROOT / ".env")
+
+
+def _configured_path(name: str, default: Path) -> Path:
+    value = os.getenv(name)
+    if not value:
+        return default
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+CHROMA_DIR = _configured_path("CHROMA_DIR", PROJECT_ROOT / "chroma_db")
+DOCS_DIR = _configured_path("DOCS_DIR", PROJECT_ROOT / "data" / "docs")
+TIMINGS_CSV = _configured_path("TIMINGS_CSV", PROJECT_ROOT / "logs" / "run_timings.csv")
 
 
 def _integer(name: str, default: int, *, minimum: int = 0) -> int:
@@ -58,6 +67,12 @@ class Settings:
     hybrid_bm25_weight: float
     hybrid_vector_weight: float
     doc_urls: tuple[str, ...]
+    chroma_dir: Path
+    docs_dir: Path
+    timings_csv: Path
+    upload_max_files: int
+    upload_max_file_bytes: int
+    allowed_document_suffixes: tuple[str, ...]
 
     def require_api_key(self) -> str:
         if not self.api_key:
@@ -97,4 +112,12 @@ def load_settings() -> Settings:
         doc_urls=tuple(
             url.strip() for url in os.getenv("DOC_URLS", "").split(",") if url.strip()
         ),
+        chroma_dir=CHROMA_DIR,
+        docs_dir=DOCS_DIR,
+        timings_csv=TIMINGS_CSV,
+        upload_max_files=_integer("UPLOAD_MAX_FILES", 10, minimum=1),
+        upload_max_file_bytes=_integer(
+            "UPLOAD_MAX_FILE_BYTES", 25 * 1024 * 1024, minimum=1
+        ),
+        allowed_document_suffixes=(".pdf", ".md", ".markdown", ".txt"),
     )

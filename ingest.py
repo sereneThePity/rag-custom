@@ -1,119 +1,21 @@
 from __future__ import annotations
 
-from langchain_chroma import Chroma
-from langchain_community.document_loaders import (
-    PyPDFLoader,
-    TextLoader,
-    WebBaseLoader,
-)
-from langchain_core.documents import Document
-from langchain_openai import OpenAIEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from pydantic import SecretStr
-
-from rag_custom.retrieval import chunk_id, save_bm25_index
-from rag_custom.settings import CHROMA_DIR, DOCS_DIR, PROJECT_ROOT, load_settings
-
-SETTINGS = load_settings()
-COLLECTION_NAME = SETTINGS.collection_name
-OPENROUTER_BASE_URL = SETTINGS.openrouter_base_url
-EMBEDDING_MODEL = SETTINGS.embedding_model
-
-
-def load_raw_docs() -> list[Document]:
-    docs: list[Document] = []
-    DOCS_DIR.mkdir(parents=True, exist_ok=True)
-
-    for path in DOCS_DIR.rglob("*"):
-        if not path.is_file():
-            continue
-
-        try:
-            if path.suffix.lower() == ".pdf":
-                loaded = PyPDFLoader(str(path)).load()
-            elif path.suffix.lower() in {".md", ".markdown", ".txt"}:
-                loaded = TextLoader(str(path), encoding="utf-8").load()
-            else:
-                continue
-        except Exception as exc:
-            print(f"Skipping {path}: {exc}")
-            continue
-
-        source = path.relative_to(PROJECT_ROOT).as_posix()
-        for document in loaded:
-            document.metadata["source"] = source
-            document.metadata["file_type"] = path.suffix.lower().lstrip(".")
-        docs.extend(loaded)
-
-    urls = list(SETTINGS.doc_urls)
-    for url in urls:
-        try:
-            loaded = WebBaseLoader(url).load()
-        except Exception as exc:
-            print(f"Skipping URL {url}: {exc}")
-            continue
-
-        for document in loaded:
-            document.metadata["source"] = url
-            document.metadata["file_type"] = "url"
-        docs.extend(loaded)
-
-    return docs
-
-
-def get_embeddings() -> OpenAIEmbeddings:
-    api_key = SETTINGS.require_api_key()
-    return OpenAIEmbeddings(
-        model=EMBEDDING_MODEL,
-        api_key=SecretStr(api_key),
-        base_url=OPENROUTER_BASE_URL,
-    )
+from rag_custom.ingestion import ingest_documents
+from rag_custom.settings import load_settings
 
 
 def main() -> None:
-    raw_docs = load_raw_docs()
-    if not raw_docs:
-        print(f"No documents found in {DOCS_DIR} or DOC_URLS.")
+    settings = load_settings()
+    result = ingest_documents(settings)
+    if not result.raw_documents:
+        print(f"No documents found in {settings.docs_dir} or DOC_URLS.")
         return
-
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=2600,
-        chunk_overlap=400,
-        length_function=len,
-    )
-    chunks = splitter.split_documents(raw_docs)
-
-    ids = []
-    for index, document in enumerate(chunks):
-        identifier = chunk_id(document, index)
-        document.metadata["chunk_id"] = identifier
-        ids.append(identifier)
-
-    embeddings = get_embeddings()
-
-    existing_store = Chroma(
-        collection_name=COLLECTION_NAME,
-        embedding_function=embeddings,
-        persist_directory=str(CHROMA_DIR),
-    )
-    try:
-        existing_store.delete_collection()
-    except Exception as exc:
-        raise RuntimeError("Unable to clear the existing Chroma collection.") from exc
-
-    Chroma.from_documents(
-        documents=chunks,
-        ids=ids,
-        embedding=embeddings,
-        collection_name=COLLECTION_NAME,
-        persist_directory=str(CHROMA_DIR),
-    )
-    save_bm25_index(chunks, CHROMA_DIR)
-
     print(
-        f"Ingested {len(chunks)} chunks from {len(raw_docs)} raw documents/pages "
-        f"into {COLLECTION_NAME} and rebuilt the BM25 corpus."
+        f"Ingested {result.chunks} chunks from {result.raw_documents} raw documents/pages "
+        f"into {result.collection} and rebuilt the BM25 corpus."
     )
+    if result.skipped_documents:
+        print(f"Skipped {result.skipped_documents} unreadable document(s)/URL(s).")
 
 
 if __name__ == "__main__":
