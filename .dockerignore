@@ -1,0 +1,15 @@
+.git
+.env
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.vscode
+chroma_db
+logs
+data/docs
+frontend/node_modules
+frontend/dist
+npm-debug.log*
+Dockerfile
+compose.yaml

@@ -4,6 +4,7 @@ import csv
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from rag_custom.api import RagRuntime, create_app
 from rag_custom.cli import REFUSAL_MESSAGE
+from rag_custom.ingestion import IngestionResult
 from rag_custom.prompt_config import load_prompt_config
 from rag_custom.settings import load_settings
 
@@ -139,6 +141,93 @@ class ApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 503)
         answer.assert_not_called()
+
+    def test_document_upload_rebuilds_and_refreshes_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = replace(load_settings(), docs_dir=Path(directory))
+            runtime = replace(ready_runtime(), settings=settings)
+            result = IngestionResult(
+                raw_documents=1,
+                chunks=3,
+                skipped_documents=0,
+                collection="rag_docs",
+            )
+            with (
+                patch("rag_custom.api.ingest_documents", return_value=result) as ingest,
+                TestClient(create_app(lambda: runtime)) as client,
+            ):
+                response = client.post(
+                    "/documents",
+                    files=[("files", ("guide.txt", b"A useful guide.", "text/plain"))],
+                )
+                documents = client.get("/documents")
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["uploaded_files"], ["guide.txt"])
+            self.assertEqual(response.json()["chunks"], 3)
+            self.assertTrue(response.json()["ready"])
+            ingest.assert_called_once_with(settings)
+            self.assertTrue((Path(directory) / "guide.txt").is_file())
+            self.assertEqual(documents.json()["documents"][0]["name"], "guide.txt")
+
+    def test_document_upload_rejects_unsupported_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = replace(
+                ready_runtime(), settings=replace(load_settings(), docs_dir=Path(directory))
+            )
+            with (
+                patch("rag_custom.api.ingest_documents") as ingest,
+                TestClient(create_app(lambda: runtime)) as client,
+            ):
+                response = client.post(
+                    "/documents",
+                    files=[("files", ("image.png", b"png", "image/png"))],
+                )
+
+            self.assertEqual(response.status_code, 400)
+            ingest.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_document_upload_enforces_file_size_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = replace(
+                load_settings(),
+                docs_dir=Path(directory),
+                upload_max_file_bytes=8,
+            )
+            runtime = replace(ready_runtime(), settings=settings)
+            with (
+                patch("rag_custom.api.ingest_documents") as ingest,
+                TestClient(create_app(lambda: runtime)) as client,
+            ):
+                response = client.post(
+                    "/documents",
+                    files=[("files", ("large.txt", b"too much data", "text/plain"))],
+                )
+
+            self.assertEqual(response.status_code, 413)
+            ingest.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_document_upload_hides_ingestion_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings = replace(load_settings(), docs_dir=Path(directory))
+            runtime = replace(ready_runtime(), settings=settings)
+            with (
+                patch(
+                    "rag_custom.api.ingest_documents",
+                    side_effect=RuntimeError("secret provider error"),
+                ),
+                TestClient(create_app(lambda: runtime)) as client,
+            ):
+                response = client.post(
+                    "/documents",
+                    files=[("files", ("guide.txt", b"Guide", "text/plain"))],
+                )
+
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("ingestion could not be completed", response.text)
+            self.assertNotIn("secret provider error", response.text)
 
 
 if __name__ == "__main__":

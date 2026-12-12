@@ -17,3 +17,14 @@ chroma_db/
 
 # Local observability data (may contain user queries)
 logs/
+
+# Frontend dependencies and build output
+node_modules/
+frontend/dist/
+.vite/
+
+# TypeScript incremental build metadata
+*.tsbuildinfo
+
+# Frontend coverage output
+coverage/

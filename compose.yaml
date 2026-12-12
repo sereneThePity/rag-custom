@@ -1,0 +1,48 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in .env}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      CHAT_MODEL: ${CHAT_MODEL:-openai/gpt-4o-mini}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-openai/text-embedding-3-small}
+      CHROMA_COLLECTION: ${CHROMA_COLLECTION:-rag_docs}
+      CHROMA_DIR: /app/chroma_db
+      DOCS_DIR: /app/data/docs
+      TIMINGS_CSV: /app/logs/run_timings.csv
+      PROMPTS_CONFIG: /app/config/prompts.toml
+      HF_HOME: /cache/huggingface
+      UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-10}
+      UPLOAD_MAX_FILE_BYTES: ${UPLOAD_MAX_FILE_BYTES:-26214400}
+    volumes:
+      - rag-docs:/app/data/docs
+      - rag-index:/app/chroma_db
+      - rag-logs:/app/logs
+      - rag-model-cache:/cache/huggingface
+      - ./config:/app/config:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+
+volumes:
+  rag-docs:
+  rag-index:
+  rag-logs:
+  rag-model-cache:

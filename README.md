@@ -1,65 +1,43 @@
-# RAG MVP
+# RAG Custom
 
-## Setup
+A citation-enforced RAG service with a React chat frontend, document upload and indexing, hybrid Chroma/BM25 retrieval, local cross-encoder reranking, and Docker Compose packaging.
+
+## Local Python setup
 
 ```bash
 uv sync
+cp .env.example .env
 ```
 
-Ensure the existing `.env` file contains `OPENROUTER_API_KEY`. Optionally change `CHAT_MODEL`, `EMBEDDING_MODEL`, or `CHROMA_COLLECTION` there.
+Set `OPENROUTER_API_KEY` in `.env`. The optional model, retrieval, upload, and prompt values are documented in `.env.example`.
 
-Add PDFs, Markdown, or text files to `data/docs/`. For web pages, set `DOC_URLS` to comma-separated URLs.
-
-Run the offline regression suite with:
+Run the offline regression suite:
 
 ```bash
 uv run python -m unittest discover -s tests -v
 ```
 
-## Ingest documents
+## Add documents
+
+You can place PDF, Markdown, or text files in `data/docs/`, or set `DOC_URLS` to comma-separated web pages. Then run:
 
 ```bash
 uv run python ingest.py
 ```
 
-This rebuilds both the local Chroma vector collection and the persisted BM25 corpus, so stale chunks and duplicates are removed.
+This performs a full rebuild of the Chroma collection and persisted BM25 corpus, removing stale chunks and duplicates. Since rebuilding replaces the active indexes, do not ingest while API queries are running outside the API upload workflow.
 
-## Check hybrid retrieval
+The web API also accepts document uploads with `POST /documents` using multipart fields named `files`. Uploads validate filename, extension, count, and size, then synchronously rebuild both indexes and refresh the running RAG runtime. `GET /documents` returns stored filenames and sizes.
 
-```bash
-uv run python main.py "your question" --retrieval-only
-```
+Default upload limits are 10 files and 25 MiB per file. Override them with `UPLOAD_MAX_FILES` and `UPLOAD_MAX_FILE_BYTES`.
 
-The diagnostic view shows vector and BM25 ranks, reciprocal-rank-fusion score, reranker score, source, and final chunk content.
-
-## Ask the RAG application
-
-```bash
-uv run python main.py "your question"
-```
-
-Retrieval runs BM25 and Chroma vector search, deduplicates and fuses candidates with reciprocal-rank fusion, reranks them with a local Sentence Transformers cross-encoder, and sends only the final top chunks to the answer pipeline.
-
-Responses are citation-enforced: the system refuses if reranking is unavailable, evidence is below the configured threshold, citations are malformed or unknown, or the cited evidence does not support the generated claims.
-
-## Run the FastAPI service
-
-Start the API after ingesting documents:
+## Run the API
 
 ```bash
 uv run rag-web
 ```
 
-Use `--host`, `--port`, or `--reload` to override the development defaults. The application initializes the prompt configuration, Chroma store, language model, and local reranker during startup while retaining the existing CLI workflow.
-
-Check service state:
-
-```bash
-curl http://127.0.0.1:8000/health
-curl http://127.0.0.1:8000/ready
-```
-
-Send a RAG question:
+Use `--host`, `--port`, or `--reload` for development. Check state at `/health` and `/ready`, then submit questions to `POST /query`:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/query \
@@ -67,55 +45,94 @@ curl -X POST http://127.0.0.1:8000/query \
   -d '{"question":"How do MCP and ChromaDB fit into a lean MVP?"}'
 ```
 
-The response contains the rendered citation-enforced answer, an `answered` or `refused` outcome, and a `run_id`. Each request records API-mode step timings to `logs/run_timings.csv`.
+The response contains the rendered citation-enforced answer, an `answered` or `refused` outcome, and a `run_id`. Query and upload operations are serialized in the single-worker API process to avoid reading indexes during a rebuild.
 
-## Test the API outside the RAG pipeline
+## Run the React frontend
 
-Run direct requests to the configured OpenRouter chat and embedding endpoints without Chroma, BM25, reranking, prompt formatting, or claim verification:
+The frontend is in `frontend/` and uses React with Vite.
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+The Vite development server proxies `/api/*` to `http://localhost:8000/*`, so run the Python API separately. The UI provides chat history, readiness state, document listing, multi-file uploads, and ingestion progress/error reporting.
+
+To build the static frontend:
+
+```bash
+npm run build
+```
+
+## Docker Compose
+
+Copy and configure the environment template:
+
+```bash
+cp .env.example .env
+```
+
+Build and start the complete local stack:
+
+```bash
+docker compose up --build
+```
+
+Open <http://localhost:8080>. Nginx serves the React build and proxies `/api/*` to the private FastAPI service, avoiding cross-origin browser configuration. Port `8000` is not published directly.
+
+The initial readiness response can be `503` when no index exists. Upload a PDF, Markdown, or text document from the frontend; the API will build the first index and become ready.
+
+Compose persists these named volumes:
+
+- `rag-docs`: uploaded source documents
+- `rag-index`: Chroma and BM25 data
+- `rag-logs`: request timing CSV
+- `rag-model-cache`: downloaded Hugging Face reranker model
+
+Useful commands:
+
+```bash
+docker compose logs -f api
+docker compose down
+docker compose down -v   # destructive: removes documents, indexes, logs, and model cache
+```
+
+Secrets are supplied at runtime through `.env` and are not copied into either image. The API runs as a non-root user. This local Compose setup does not include authentication, TLS, request rate limits, or multi-instance/distributed ingestion locking.
+
+## Prompt and retrieval configuration
+
+System and user prompts are versioned in `config/prompts.toml`. `PROMPTS_CONFIG` can point to another TOML file. Relative paths resolve from the project root. The loader validates required prompt placeholders before a query runs.
+
+Key retrieval settings:
+
+- `VECTOR_CANDIDATES`: dense candidate count, default `30`
+- `BM25_CANDIDATES`: lexical candidate count, default `30`
+- `HYBRID_VECTOR_WEIGHT`: dense fusion weight, default `1.0`
+- `HYBRID_BM25_WEIGHT`: lexical fusion weight, default `1.0`
+- `RERANK_CANDIDATES`: fused candidates sent to the reranker, default `40`
+- `RERANK_TOP_K`: final retrieved chunks, default `4`
+- `RERANK_ENABLED`: use the local reranker, default `true`
+- `RERANK_MODEL`: Sentence Transformers cross-encoder model
+- `MIN_RERANK_SCORE`: minimum evidence score, default `0.0`
+- `MIN_EVIDENCE_CHUNKS`: minimum qualifying chunks, default `1`
+- `ANSWER_TOP_K`: chunks included in model context, default `2`
+- `ANSWER_CONTEXT_CHAR_LIMIT`: maximum citation context, default `6000`
+
+## Diagnostics
+
+Every question appends timing rows to `logs/run_timings.csv`. Rows with one `run_id` make up a single API or CLI run.
+
+Direct provider smoke tests can be run with:
 
 ```bash
 uv run python api_smoke_test.py
-```
-
-This reports pass/fail and elapsed time for each API independently. Isolate one endpoint or change the deadline when diagnosing a specific failure:
-
-```bash
 uv run python api_smoke_test.py --chat-only --timeout 15
 uv run python api_smoke_test.py --embeddings-only --timeout 15
 ```
 
-`API_SMOKE_TIMEOUT` can set the default per-request timeout. A passing embedding test plus a failing chat test indicates that connectivity/authentication works but the configured chat model or provider route is timing out.
-
-## Prompt architecture
-
-System and user prompts are versioned architecture artifacts in `config/prompts.toml`. The `version` value is recorded with every run so prompt changes can be correlated with answer and latency changes. Update the version whenever a prompt changes. `PROMPTS_CONFIG` can point to another TOML file; relative paths are resolved from the project root.
-
-The loader validates both the prompt sections and their required placeholders before a query runs:
-
-- `[claim_generation]`: `{question}` and `{context}`
-- `[claim_verification]`: `{question}` and `{claims}`
-
-## Run and step timings
-
-Every query appends detailed timing rows to `logs/run_timings.csv`; the file is created automatically. Rows with the same `run_id` belong to one run, and `step=total_run` contains the complete elapsed time. Individual steps cover setup, dense and lexical retrieval, fusion, reranking, evidence preparation, claim generation, verification, and rendering. Failed steps include the exception in the `detail` column.
-
-Use `-v` to print the timings to the terminal as well:
+For retrieval-only inspection:
 
 ```bash
-uv run python main.py "your question" -v
+uv run python main.py "your question" --retrieval-only
 ```
-
-## Retrieval and citation configuration
-
-- `VECTOR_CANDIDATES`: dense candidates to retrieve, default `30`
-- `BM25_CANDIDATES`: lexical candidates to retrieve, default `30`
-- `HYBRID_VECTOR_WEIGHT`: dense result weight, default `1.0`
-- `HYBRID_BM25_WEIGHT`: lexical result weight, default `1.0`
-- `RERANK_CANDIDATES`: fused candidates sent to the reranker, default `40`
-- `RERANK_TOP_K`: final chunks passed to the agent, default `4`
-- `RERANK_ENABLED`: set to `false` to skip reranking, default `true`
-- `RERANK_MODEL`: local Sentence Transformers cross-encoder model name, default `cross-encoder/ms-marco-MiniLM-L-6-v2`
-- `MIN_RERANK_SCORE`: minimum reranker score required for retrieved evidence, default `0.0`
-- `MIN_EVIDENCE_CHUNKS`: minimum number of chunks meeting the reranker threshold, default `1`
-- `ANSWER_TOP_K`: number of highest-ranked retrieved chunks included in model context, default `2`
-- `ANSWER_CONTEXT_CHAR_LIMIT`: maximum citation context characters sent to the model, default `6000`
